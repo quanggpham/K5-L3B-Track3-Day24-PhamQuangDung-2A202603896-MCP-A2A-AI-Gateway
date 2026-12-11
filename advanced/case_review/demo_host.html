@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Case review · Demo MCP Apps</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; color: #172825; background: #f5f5ef; font: 15px/1.45 Aptos, "Segoe UI", sans-serif; }
+  header { background: #133f35; color: white; }
+  .bar { min-height: 64px; margin: auto; padding: 10px clamp(16px, 3vw, 32px); max-width: 1204px;
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
+  h1 { margin: 0; font-size: 1.15rem; }
+  select { margin-left: 6px; padding: 6px 8px; border-radius: 4px; font: inherit; }
+  iframe { display: block; width: 100%; height: 100px; border: 0; }
+  #status { margin: 12px auto; padding: 0 16px; max-width: 1204px; }
+  #status:empty { display: none; }
+</style>
+<body>
+<header>
+  <div class="bar">
+    <h1>Duyệt kết quả case</h1>
+    <label>Case
+      <select id="cases" disabled aria-label="Chọn case"></select>
+    </label>
+  </div>
+</header>
+<p id="status" role="status">Đang kết nối MCP…</p>
+<iframe id="app" title="Màn hình duyệt MCP Apps" sandbox="allow-scripts"></iframe>
+<script>
+  const app = document.getElementById("app");
+  const cases = document.getElementById("cases");
+  const status = document.getElementById("status");
+  const hostInfo = {name: "case-review-demo", version: "1.0.0"};
+  let nextId = 1;
+  let reviewVersion = 0;
+  let protocolVersion = "2025-11-25";
+
+  async function rpc(method, params, notification = false) {
+    const message = {jsonrpc: "2.0", method, params};
+    if (!notification) message.id = nextId++;
+    const response = await fetch("/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": protocolVersion,
+      },
+      body: JSON.stringify(message),
+    });
+    if (!response.ok) throw new Error(`MCP HTTP ${response.status}`);
+    if (notification) return;
+    const reply = await response.json();
+    if (reply.error) throw new Error(reply.error.message);
+    return reply.result;
+  }
+
+  function send(message) {
+    app.contentWindow.postMessage({jsonrpc: "2.0", ...message}, "*");
+  }
+
+  async function loadCase() {
+    const version = ++reviewVersion;
+    const args = {case_id: cases.value};
+    send({method: "ui/notifications/tool-input", params: {arguments: args}});
+    let result;
+    try {
+      result = await rpc("tools/call", {name: "review_case", arguments: args});
+    } catch (error) {
+      result = {isError: true, content: [{type: "text", text: error.message}]};
+    }
+    if (reviewVersion === version) send({method: "ui/notifications/tool-result", params: result});
+  }
+
+  window.addEventListener("message", async event => {
+    if (event.source !== app.contentWindow || event.data?.jsonrpc !== "2.0") return;
+    const {id, method, params} = event.data;
+    if (method === "ui/initialize") {
+      send({id, result: {
+        protocolVersion: "2026-01-26", hostInfo, hostCapabilities: {serverTools: {}}, hostContext: {},
+      }});
+    } else if (method === "ui/notifications/initialized") {
+      cases.disabled = false;
+      if (cases.value) loadCase();
+    } else if (method === "ui/notifications/size-changed") {
+      if (Number.isFinite(params?.height)) app.style.height = `${Math.max(100, params.height)}px`;
+    } else if (method === "tools/call") {
+      try {
+        if (params?.name !== "flag_case" || params.arguments?.case_id !== cases.value) {
+          throw new Error("Chỉ có thể đánh dấu case đang mở.");
+        }
+        send({id, result: await rpc("tools/call", params)});
+      } catch (error) {
+        send({id, error: {code: -32000, message: error.message}});
+      }
+    }
+  });
+
+  cases.addEventListener("change", loadCase);
+
+  async function start() {
+    const initialized = await rpc("initialize", {
+      protocolVersion,
+      clientInfo: hostInfo,
+      capabilities: {extensions: {"io.modelcontextprotocol/ui": {mimeTypes: ["text/html;profile=mcp-app"]}}},
+    });
+    protocolVersion = initialized.protocolVersion;
+    await rpc("notifications/initialized", undefined, true);
+    const [{tools}, directory] = await Promise.all([
+      rpc("tools/list"),
+      rpc("tools/call", {name: "list_cases"}),
+    ]);
+    const resourceUri = tools.find(tool => tool.name === "review_case")._meta.ui.resourceUri;
+    const [{text, mimeType}] = (await rpc("resources/read", {uri: resourceUri})).contents;
+    if (mimeType !== "text/html;profile=mcp-app") throw new Error("MIME của resource không hợp lệ.");
+    const ids = directory.structuredContent.case_ids;
+    if (!ids.length) {
+      status.textContent = "Chưa có case đã lưu.";
+      return;
+    }
+    for (const id of ids) {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = id;
+      cases.append(option);
+    }
+    const requested = new URLSearchParams(location.search).get("case") ?? "L3A_MOCK_007";
+    if (ids.includes(requested)) cases.value = requested;
+    status.textContent = "";
+    app.srcdoc = text;
+  }
+  start().catch(error => { status.textContent = error.message; });
+</script>
+</body>
+</html>
