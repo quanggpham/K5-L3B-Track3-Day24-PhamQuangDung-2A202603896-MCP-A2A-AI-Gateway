@@ -102,9 +102,9 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
 ## 5. Ghi nhận hỗ trợ
 
 AI đã dùng (nháp, cần xác nhận lại trước khi nộp):
-- Claude Code (Sonnet 5.5): điều phối bài lab, đọc và giải thích tài liệu, lập kế hoạch theo từng mốc, tự chạy lại và kiểm chứng kết quả của các worker (đối chiếu `run`, `validate`, `pytest`, số lượng 11 loại và các case bẫy), chạy thí nghiệm `fault`, soạn nháp báo cáo này.
+- Claude Code (Sonnet 5.5): điều phối bài lab, đọc và giải thích tài liệu, lập kế hoạch theo từng mốc, tự chạy lại và kiểm chứng kết quả của các worker (đối chiếu `run`, `validate`, `pytest`, số lượng 11 loại và các case bẫy), chạy thí nghiệm `fault`.
 - Antigravity qua Orca, ba worker: `gemini-4-carbon` khảo sát cấu trúc dữ liệu và luật policy (báo cáo `data-findings.md`); `gemini-4-hydrogen` viết `src/student_agent/workflow.py` ở mốc 2 và 3; `gemini-4-neon` soạn `ARCHITECTURE.md`.
-- Tôi đã tự quyết định các điểm chính (chọn bỏ phân loại theo từ khoá trong lời khách, thứ tự ưu tiên phân loại, mức dự đoán thí nghiệm) và kiểm lại kết quả bằng cách chạy lại code.
+- Codex (`gpt-6.2-sol`) qua Orca, hai worker làm phần bonus: server `case-review` (MCP Apps) và app AG-UI trong `advanced/`. Tôi tự chạy lại test, `ruff`, đọc code phần bảo mật và chụp ảnh demo.
 
 Tài liệu đã đọc: `README.md`, `docs/GUIDE.md`, `docs/mock-server.md`, `docs/resilience.md`, `CHECKPOINTS.md`, `RUBRIC.md`, các schema trong `contracts/`.
 
@@ -112,4 +112,31 @@ Người đã trao đổi: chưa ghi (bạn điền nếu có).
 
 ## 6. Bonus (nếu làm)
 
-Chưa làm bonus (MCP Apps, AG-UI) trong lần nộp này.
+Đã làm cả hai bài. Code nằm trong `advanced/`, mỗi bài có README ngắn và test riêng. Cả hai bài không sửa `workflow.py` (hash vẫn `665b438d6bb6`, khớp lần chạy `final`) và không ghi vào `outputs/` hay `traces/trace.jsonl`.
+
+### 6.1 MCP Apps: `advanced/case_review/`
+
+- Server `case-review` đọc `outputs/` và `traces/`, không gọi Evidence Gateway. Tool: `review_case` (`_meta.ui.resourceUri = ui://case-review/review.html`), `flag_case` (`visibility=["app"]`, idempotent, ghi `review/flags.jsonl`), `list_cases`, `list_flagged`.
+- Bảo vệ: `case_id` kiểm bằng `CASE_ID_PATTERN` trước khi đọc file (chặn `../secrets`), `reason_code` theo `^[A-Z][A-Z0-9_]{2,79}$`. UI render bằng `textContent`, không có `innerHTML`, không tải script từ CDN.
+- Chạy: `.\.venv\Scripts\python.exe advanced/case_review/server.py --http`, mở `http://127.0.0.1:8002/?case=L3A_MOCK_022` (bỏ `--http` để chạy stdio).
+- Test (client in-process, `from mcp import Client`): `.\.venv\Scripts\pytest.exe advanced/case_review -q` cho 7 test pass (tool và `_meta` đúng, MIME resource, phát hiện ref không có `tool_result_consumed`, từ chối `case_id` sai, `flag_case` idempotent và không đổi `outputs/`, case thật).
+- Ảnh UI duyệt case `L3A_MOCK_022` (mỗi evidence ref ghi agent nào đã dùng nó): `advanced/case_review/docs/case-review-demo.png`.
+
+![Case review](../../advanced/case_review/docs/case-review-demo.png)
+
+### 6.2 AG-UI: `advanced/agui_app/`
+
+- Backend Starlette phát SSE theo giao thức AG-UI: `RUN_STARTED`, `STATE_SNAPSHOT`, `STEP_*`, `TOOL_CALL_*`, `STATE_DELTA` (`add /timeline/-`, `replace /output`), `TEXT_MESSAGE_*`, `RUN_FINISHED` hoặc `RUN_ERROR`. Chạy `solve_case` của chính tôi qua `ObservingGateway` và `ObservingTrace` (không sửa `solve_case`); trace demo ghi riêng `traces/agui-trace.jsonl`.
+- `TOOL_CALL_RESULT` chỉ gồm `{evidence_ref, domain, found}`, tham số tool bị che (`[redacted]`, trừ `topic`). Chat trả lời từ output đã có theo `threadId` (rule-based, không dùng LLM).
+- Chạy: `.\.venv\Scripts\python.exe -m uvicorn advanced.agui_app.app:app --host 127.0.0.1 --port 8000`, mở `http://127.0.0.1:8000`.
+- Test: `.\.venv\Scripts\pytest.exe advanced/agui_app -q` cho 6 test pass (thứ tự event, áp snapshot + delta ra `status="done"`, câu hỏi tiếp theo trong cùng thread, solver lỗi thành `RUN_ERROR`). Tổng 13 test bonus pass, 65 test gốc vẫn pass, `ruff check .` sạch.
+- Demo fault: chạy mock server riêng ở cổng 8011 với `--fault-rate 0.05`, case `L3A_MOCK_022` vẫn `status=done` với 1 retry (do worker chạy, retry xuất hiện trước `TOOL_CALL_RESULT`). Đây là một lần chạy, không phải thống kê.
+- Ảnh timeline và chat (case `L3A_MOCK_022`, hỏi "Hoàn bao nhiêu?" được trả lời 32.65 BRL từ output): `advanced/agui_app/docs/agui-demo.png`.
+
+![AG-UI](../../advanced/agui_app/docs/agui-demo.png)
+
+### 6.3 Chưa làm hoặc giới hạn
+
+- MCP Apps: tôi chưa mở UI trong một host MCP Apps thật (ví dụ `examples/basic-host` của repo ext-apps) như tiêu chí demo trong đề. UI được kiểm bằng trang `demo_host.html` mô phỏng host (iframe sandbox và các message JSON-RPC theo bảng giao thức) và test in-process, nên chưa chứng minh được tương thích với mọi host.
+- Chưa duyệt 3 case và đánh dấu 1 case trên host thật; việc đánh dấu chỉ được kiểm bằng test (và một lần thử đã dọn file `flags.jsonl`).
+- AG-UI: chưa đo hành vi khi người dùng đóng tab giữa chừng ngoài việc stream huỷ tác vụ nền khi kết nối đóng.
